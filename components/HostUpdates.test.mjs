@@ -82,6 +82,32 @@ test("an offline host stays unavailable", async (t) => {
   assert.ok(container.textContent.includes("Updates unavailable while this host is offline."), container.textContent);
 });
 
+test("unknown update notification state waits before automatic host checks", async (t) => {
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    requests.push(String(url));
+    return Response.json(info);
+  };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  t.after(() => {
+    act(() => root.unmount());
+    container.remove();
+    globalThis.fetch = originalFetch;
+  });
+  await act(async () => { root.render(createElement(HostUpdates, { host: modern, notificationsEnabled: null })); });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.deepEqual(requests, [], "settings must load before the first automatic check");
+  await act(async () => { root.render(createElement(HostUpdates, { host: modern, notificationsEnabled: false })); });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.deepEqual(requests, [], "disabled settings skip the automatic check");
+  await act(async () => { root.render(createElement(HostUpdates, { host: modern, notificationsEnabled: true })); });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.deepEqual(requests, [endpoint]);
+});
+
 test("disabled update notifications skip automatic host checks while manual checks remain available", async (t) => {
   const requests = [];
   const originalFetch = globalThis.fetch;

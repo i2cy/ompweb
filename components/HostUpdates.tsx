@@ -14,7 +14,7 @@ const POLL_MS = 1000;
 // Longer than the host's 15-minute update/recovery lease. Expiry only stops waiting; it never resubmits.
 const RECONNECT_MS = 20 * 60 * 1000;
 
-export function HostUpdates({ host, notificationsEnabled = true }: { host: HostRow; notificationsEnabled?: boolean }) {
+export function HostUpdates({ host, notificationsEnabled = true }: { host: HostRow; notificationsEnabled?: boolean | null }) {
   const { t } = useI18n();
   const [info, setInfo] = useState<HostUpdateInfo | null>(null);
   const [loading, setLoading] = useState(false);
@@ -44,6 +44,7 @@ export function HostUpdates({ host, notificationsEnabled = true }: { host: HostR
   }, []);
 
   useEffect(() => {
+    if (notificationsEnabled === null) return;
     if (unavailable && !watching.current) {
       setLoading(false);
       return;

@@ -188,7 +188,7 @@ type ClusterState = { pools: HostPool[]; poolsLoaded: boolean; poolsFailed: bool
 
 const joinBlock = (row: HostRow) => clusterJoinBlock({ status: row.status, ompVersion: row.ompVersion, supports: (operation) => row.workspaceOps.includes(operation) });
 
-function HostCard({ host, cluster, notificationsEnabled, onRename, onRevoke, onShare, onJoin, onLeave }: { host: HostRow; cluster: ClusterState; notificationsEnabled: boolean; onRename: () => void; onRevoke: () => void; onShare: () => void; onJoin: () => void; onLeave: () => void }) {
+function HostCard({ host, cluster, notificationsEnabled, onRename, onRevoke, onShare, onJoin, onLeave }: { host: HostRow; cluster: ClusterState; notificationsEnabled: boolean | null; onRename: () => void; onRevoke: () => void; onShare: () => void; onJoin: () => void; onLeave: () => void }) {
   const { t } = useI18n();
   const [resourcesOpen, setResourcesOpen] = useState(false);
   const name = hostName(t, host);
@@ -303,13 +303,13 @@ function HostCard({ host, cluster, notificationsEnabled, onRename, onRevoke, onS
 export function HostsConfig() {
   const { t } = useI18n();
   const { hosts, pools, poolsLoaded, poolsFailed, failed: loadFailed, masterConfigError, reload } = useHostRows();
-  const [updateNotifications, setUpdateNotifications] = useState(true);
+  const [updateNotifications, setUpdateNotifications] = useState<boolean | null>(null);
   useEffect(() => {
     let alive = true;
     fetch("/api/web-settings", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { updateNotifications?: boolean } | null) => { if (alive) setUpdateNotifications(data?.updateNotifications !== false); })
-      .catch(() => {});
+      .catch(() => { if (alive) setUpdateNotifications(true); });
     return () => { alive = false; };
   }, []);
   const [dialog, setDialog] = useState<Dialogs>(null);
