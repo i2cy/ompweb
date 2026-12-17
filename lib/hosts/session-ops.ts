@@ -15,7 +15,7 @@ import { promisify } from "util";
 import { comparableProjectPath } from "../comparable-path";
 import { MAX_SESSION_SEARCH_QUERY_LENGTH, searchSessions as searchSessionContent } from "../session-content-search";
 import { mediaFilePath } from "../media-cache";
-import { OMP_NOT_FOUND, resolveOmpBin, wrapWindowsScript } from "../omp/omp-cli";
+import { guardedWindowsScriptCommand, OMP_NOT_FOUND, resolveOmpBin } from "../omp/omp-cli";
 import { listArchivedSessionInfos, restoreArchivedSession, restoreFailureStatus } from "../omp/archive";
 import {
   archiveSessionFileWithArtifacts,
@@ -67,7 +67,7 @@ import {
 } from "../session-reader";
 import type { SessionHistoryCursor } from "../session-sync";
 import { extractSubagentHistory, readCompletionArtifact, readSubagentTranscriptPage, resolveSubagentArtifact, subagentTranscriptPath } from "../subagent-history";
-import { SUBAGENT_ID_RE } from "../subagent-types";
+import { isValidSubagentId } from "../subagent-types";
 import { isRecord } from "../type-guards";
 import type { ArchivedSessionInfo, ManagedProject, ProjectLaunchConfig, SessionContext, SessionInfo, SessionTitleSource } from "../types";
 import { invalidateUsageCache, parseSessionUsage, USAGE_PARSER_VERSION } from "../usage-service";
@@ -100,6 +100,8 @@ export interface SessionReadValue {
     /** `?meta=1` only: the branch's model choice and reasoning level. */
     model?: SessionContext["model"];
     thinkingLevel?: string;
+    observedThinkingLevel?: string;
+    configuredThinkingLevel?: string;
   };
   leafId: string | null;
   tree: unknown[];
@@ -175,17 +177,6 @@ const reservedRestores = new Set<string>();
 const MAX_RESERVED_RESTORES = 256;
 /** Claim tokens whose restore is running in this process, set before its first await. */
 const runningRestores = new Set<string>();
-
-const SUBAGENT_ID_MAX_LENGTH = 100;
-
-// Subagent ids are AdjectiveNoun names, optionally dotted for nested spawns
-// (OMP allocates hierarchical ids like `Parent.Child`). The grammar bounds the
-// value, rejects empty segments and traversal forms, and guarantees the joined
-// path cannot escape the sibling dir; symlink escapes are additionally blocked
-// by realpath confinement (resolveSubagentArtifact).
-export function isValidSubagentId(subagentId: string): boolean {
-  return SUBAGENT_ID_RE.test(subagentId) && subagentId.length <= SUBAGENT_ID_MAX_LENGTH;
-}
 
 /** Header-less files: tell "too large" from "missing or malformed" (the bounded header read returns null for both). */
 function unreadableSession(filePath: string): OpResult<never> {
@@ -392,18 +383,20 @@ function isUsageReadRequest(value: unknown): value is UsageReadRequest {
  * binary: `omp --export <sessionPath> <outPath>` (the output path is the first
  * positional argument; verified against oh-my-pi main.ts/flag-tables.ts).
  */
-async function runOmpExport(filePath: string, outputPath: string): Promise<void> {
+async function runOmpExport(filePath: string, outputPath: string): Promise<OpResult<void>> {
   const bin = resolveOmpBin();
-  if (!bin) {
-    throw new Error(OMP_NOT_FOUND);
-  }
-  const target = wrapWindowsScript(bin, ["--export", filePath, outputPath]);
+  if (!bin) return fail(500, "omp_not_found", OMP_NOT_FOUND);
+  // The session path sits under a workspace-derived directory name: through a `.cmd`/`.bat`
+  // launcher cmd.exe would read metacharacters in it as syntax, so refuse before spawning.
+  const target = guardedWindowsScriptCommand(bin, ["--export", filePath, outputPath]);
+  if (!target) return fail(400, "invalid_path", "A path in this export contains characters that cmd.exe reads as syntax");
   await execFileAsync(target.file, target.args, {
     cwd: tmpdir(),
     timeout: 60_000,
     maxBuffer: 4 * 1024 * 1024,
     windowsHide: true,
   });
+  return ok(undefined);
 }
 
 /** This machine's session and project files. */
@@ -461,6 +454,8 @@ export const sessionOps: SessionOps = {
         ...(summary ? {
           model: summary.model,
           thinkingLevel: summary.thinkingLevel,
+          observedThinkingLevel: summary.observedThinkingLevel,
+          configuredThinkingLevel: summary.configuredThinkingLevel,
           ...(lastMessageAt ? { lastMessageAt } : {}),
         } : {}),
       };
@@ -727,12 +722,9 @@ export const sessionOps: SessionOps = {
     const fileName = `omp-session-${basename(filePath, ".jsonl")}.html`;
     const outputPath = join(tempDir, `${randomUUID()}.html`);
     try {
-      await runOmpExport(filePath, outputPath);
+      const exported = await runOmpExport(filePath, outputPath);
+      if (!exported.ok) return exported;
       return ok({ html: readFileSync(outputPath, "utf8"), fileName });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (message.includes(OMP_NOT_FOUND)) return fail(500, "omp_not_found", message);
-      throw error;
     } finally {
       rmSync(outputPath, { force: true });
     }

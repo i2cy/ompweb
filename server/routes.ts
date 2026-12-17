@@ -21,6 +21,7 @@ import * as events from "@/app/api/events/route";
 import * as eventsLink from "@/app/api/events/link/route";
 import * as fileIndex from "@/app/api/file-index/route";
 import * as filesPath from "@/app/api/files/[...path]/route";
+import * as gitBranches from "@/app/api/git/branches/route";
 import * as gitDiff from "@/app/api/git/diff/route";
 import * as gitStatus from "@/app/api/git/status/route";
 import * as githubRepo from "@/app/api/github-repo/route";
@@ -30,6 +31,7 @@ import * as hostsClusterConfigFileHash from "@/app/api/hosts/cluster-config/file
 import * as hostsClusterConfigManifest from "@/app/api/hosts/cluster-config/manifest/route";
 import * as hostsLink from "@/app/api/hosts/link/route";
 import * as hostsMaintenance from "@/app/api/hosts/maintenance/route";
+import * as hostsResources from "@/app/api/hosts/resources/route";
 import * as hosts from "@/app/api/hosts/route";
 import * as hostsIdCluster from "@/app/api/hosts/[id]/cluster/route";
 import * as hostsIdUpdates from "@/app/api/hosts/[id]/updates/route";
@@ -67,6 +69,7 @@ import * as sessionsId from "@/app/api/sessions/[id]/route";
 import * as sessionsIdState from "@/app/api/sessions/[id]/state/route";
 import * as sessionsIdSubagentsSubagentId from "@/app/api/sessions/[id]/subagents/[subagentId]/route";
 import * as sessionsIdSubagents from "@/app/api/sessions/[id]/subagents/route";
+import * as sessionsMessagesSearch from "@/app/api/sessions/messages/search/route";
 import * as sessionsArchive from "@/app/api/sessions/archive/route";
 import * as sessionsImport from "@/app/api/sessions/import/route";
 import * as sessions from "@/app/api/sessions/route";
@@ -87,6 +90,7 @@ import * as webAuthSession from "@/app/api/web-auth/session/route";
 import * as webSettings from "@/app/api/web-settings/route";
 import * as windowsService from "@/app/api/windows-service/route";
 import * as worktrees from "@/app/api/worktrees/route";
+import * as worktreesCleanup from "@/app/api/worktrees/cleanup/route";
 import type { BrowserLinkData } from "@/lib/browser-link";
 import type { LinkSocketData } from "@/lib/hosts/hub";
 import type { MaintenanceSocketData } from "@/lib/hosts/maintenance-hub";
@@ -130,6 +134,7 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "events/link": eventsLink,
   "file-index": fileIndex,
   "files/[...path]": filesPath,
+  "git/branches": gitBranches,
   "git/diff": gitDiff,
   "git/status": gitStatus,
   "github-repo": githubRepo,
@@ -139,6 +144,7 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "hosts/cluster-config/manifest": hostsClusterConfigManifest,
   "hosts/link": hostsLink,
   "hosts/maintenance": hostsMaintenance,
+  "hosts/resources": hostsResources,
   "hosts": hosts,
   "hosts/[id]/cluster": hostsIdCluster,
   "hosts/[id]/maintenance": hostsIdMaintenance,
@@ -176,6 +182,7 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "sessions/[id]/state": sessionsIdState,
   "sessions/[id]/subagents/[subagentId]": sessionsIdSubagentsSubagentId,
   "sessions/[id]/subagents": sessionsIdSubagents,
+  "sessions/messages/search": sessionsMessagesSearch,
   "sessions/archive": sessionsArchive,
   "sessions/import": sessionsImport,
   "sessions": sessions,
@@ -196,6 +203,7 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "web-settings": webSettings,
   "windows-service": windowsService,
   "worktrees": worktrees,
+  "worktrees/cleanup": worktreesCleanup,
 };
 
 const METHODS: Method[] = ["GET", "POST", "PUT", "PATCH", "DELETE"];

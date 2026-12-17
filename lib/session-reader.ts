@@ -5,6 +5,7 @@ import { parseMessageOrigin, type MessageOrigin } from "./message-origin";
 import { isClientMessageId } from "./client-message-ids";
 import {
   containsBlobRef,
+  getLeafEntryId,
   invalidateAllSessionScanCaches,
   invalidateSessionFileListCache,
   invalidateSessionScanCache,
@@ -601,6 +602,9 @@ function historyEntryMetadata(entry: SessionEntry): SessionEntry {
   const compact: Record<string, unknown> = {
     type: entry.type, id: entry.id, parentId: entry.parentId, timestamp: entry.timestamp,
   };
+  if (typeof entry.activeLeafId === "string" || entry.activeLeafId === null) {
+    compact.activeLeafId = entry.activeLeafId;
+  }
   if (isClientMessageId(entry.clientMessageId)) compact.clientMessageId = entry.clientMessageId;
   if (entry.type === "message" && isRecord(entry.message)) {
     const message = entry.message;
@@ -613,8 +617,10 @@ function historyEntryMetadata(entry: SessionEntry): SessionEntry {
     };
   } else if (entry.type === "model_change") {
     Object.assign(compact, { model: entry.model, role: entry.role, provider: entry.provider, modelId: entry.modelId });
+    if (entry.resolvedModelIsFallback === true) compact.resolvedModelIsFallback = true;
   } else if (entry.type === "thinking_level_change") {
     compact.thinkingLevel = entry.thinkingLevel;
+    compact.configured = entry.configured;
   } else if (entry.type === "compaction") {
     compact.firstKeptEntryId = entry.firstKeptEntryId;
     compact.firstKeptEntryIndex = (entry as unknown as Record<string, unknown>).firstKeptEntryIndex;
@@ -663,7 +669,7 @@ function buildHistoryIndex(
       ...(entry.type === "message" && entry.message.role === "custom" ? { legacyCustom: true } : {}),
     };
   });
-  const tipId = loaded.entries.at(-1)?.id ?? null;
+  const tipId = getLeafEntryId(loaded.entries);
   // Detach metadata strings from the parser's JSON source: an ID represented
   // by a sliced V8 string must not pin a multi-megabyte message body.
   const serialized = JSON.stringify({
@@ -809,7 +815,8 @@ function parseTodoPhases(value: unknown): TodoPhase[] | null {
 export function getTodoPhasesFromEntries(entries: SessionEntry[], leafId?: string | null): TodoPhase[] {
   if (leafId === null || entries.length === 0) return [];
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
-  let entry = leafId ? byId.get(leafId) : entries[entries.length - 1];
+  const resolvedLeafId = leafId ? leafId : getLeafEntryId(entries, byId);
+  let entry = resolvedLeafId ? byId.get(resolvedLeafId) : undefined;
   const path: SessionEntry[] = [];
   const seen = new Set<string>();
   while (entry && !seen.has(entry.id)) {
@@ -888,8 +895,8 @@ export function buildSessionContextSummary(
   entries: SessionEntry[],
   leafId?: string | null,
   options: { deferThinking?: boolean; deferToolResultImages?: boolean; includePreCompaction?: boolean } = {},
-): { messageCount: number; firstMessage: string; model: SessionContext["model"]; thinkingLevel: string } {
-  const { selected, model, thinkingLevel } = selectSessionContext(entries, leafId, options);
+) {
+  const { selected, model, observedThinkingLevel, configuredThinkingLevel } = selectSessionContext(entries, leafId, options);
   let firstMessage = "(no messages)";
   for (const entry of selected) {
     const userMessage = entry.type === "branch_summary"
@@ -904,7 +911,15 @@ export function buildSessionContextSummary(
     firstMessage = text || "(no messages)";
     break;
   }
-  return { messageCount: selected.length, firstMessage, model, thinkingLevel };
+  return { messageCount: selected.length, firstMessage, model, ...thinkingMetadata(observedThinkingLevel, configuredThinkingLevel) };
+}
+
+function thinkingMetadata(observedThinkingLevel?: string, configuredThinkingLevel?: string) {
+  return {
+    thinkingLevel: observedThinkingLevel ?? "off",
+    ...(observedThinkingLevel !== undefined ? { observedThinkingLevel } : {}),
+    ...(configuredThinkingLevel !== undefined ? { configuredThinkingLevel } : {}),
+  };
 }
 
 /** Select ordering and branch metadata without converting message bodies. */
@@ -913,11 +928,12 @@ function selectSessionContext(
   leafId?: string | null,
   options: { includePreCompaction?: boolean } = {},
 ) {
-  const empty = { selected: [] as SessionEntry[], compactionId: null as string | null, thinkingLevel: "off", model: null as SessionContext["model"], todoPhases: [] as TodoPhase[], entryClientIds: new Map<string, { clientMessageId: string; origin?: MessageOrigin }>() };
+  const empty = { selected: [] as SessionEntry[], compactionId: null as string | null, ...thinkingMetadata(), model: null as SessionContext["model"], todoPhases: [] as TodoPhase[], entryClientIds: new Map<string, { clientMessageId: string; origin?: MessageOrigin }>() };
   const byId = new Map<string, SessionEntry>();
   for (const e of entries) byId.set(e.id, e);
   if (leafId === null) return empty;
-  const leaf = (leafId ? byId.get(leafId) : undefined) ?? entries.at(-1);
+  const resolvedLeafId = (leafId !== undefined && byId.has(leafId) ? leafId : undefined) ?? getLeafEntryId(entries, byId);
+  const leaf = resolvedLeafId ? byId.get(resolvedLeafId) : undefined;
   if (!leaf) return empty;
 
   // Walk leaf → root, stopping at the first corrupt parent cycle.
@@ -931,7 +947,12 @@ function selectSessionContext(
   }
   path.reverse();
 
-  let thinkingLevel = "off";
+  let observedThinkingLevel: string | undefined;
+  let configuredThinkingLevel: string | undefined;
+  let hasThinkingEntry = false;
+  let preFallbackThinking: { observed?: string; configured?: string } | undefined;
+  let previousWasFallbackHop = false;
+  let thinkingFromFallbackHop = false;
   const models: Record<string, string> = {};
   // Explicit defaults take precedence over temporary assistant fallbacks.
   let hasExplicitDefaultModel = false;
@@ -967,8 +988,20 @@ function selectSessionContext(
       for (const id of entry.data.clientMessageIds) if (isClientMessageId(id)) resolvedClientMessageIds.add(id);
     }
     if (entry.type === "thinking_level_change") {
-      thinkingLevel = entry.thinkingLevel ?? "off";
+      observedThinkingLevel = typeof entry.thinkingLevel === "string" ? entry.thinkingLevel : undefined;
+      if (typeof entry.configured === "string") configuredThinkingLevel = entry.configured;
+      else if (entry.configured === null) configuredThinkingLevel = undefined;
+      hasThinkingEntry = true;
+      thinkingFromFallbackHop = previousWasFallbackHop;
+      // A user pick outside a fallback hop replaces the baseline, so the next hop snapshots this pick.
+      if (!previousWasFallbackHop) preFallbackThinking = undefined;
     } else if (entry.type === "model_change") {
+      // On resume omp discards the effort applied by a retry hop, not a later user pick.
+      // Across chained hops keep the first snapshot until a non-hop model change.
+      if (entry.resolvedModelIsFallback !== true) preFallbackThinking = undefined;
+      else if (!preFallbackThinking && hasThinkingEntry) {
+        preFallbackThinking = { observed: observedThinkingLevel, configured: configuredThinkingLevel };
+      }
       if (entry.model) {
         const role = entry.role ?? "default";
         models[role] = entry.model;
@@ -984,6 +1017,11 @@ function selectSessionContext(
     } else if (entry.type === "compaction") {
       compaction = entry;
     }
+    previousWasFallbackHop = entry.type === "model_change" && entry.resolvedModelIsFallback === true;
+  }
+  if (preFallbackThinking && thinkingFromFallbackHop) {
+    observedThinkingLevel = preFallbackThinking.observed;
+    configuredThinkingLevel = preFallbackThinking.configured;
   }
 
   const selected: SessionEntry[] = [];
@@ -1018,7 +1056,8 @@ function selectSessionContext(
       : { provider: "", modelId: defaultModel };
   }
   return {
-    selected, compactionId: compaction?.id ?? null, thinkingLevel, model, todoPhases: getTodoPhasesFromEntries(entries, leafId),
+    selected, compactionId: compaction?.id ?? null, ...thinkingMetadata(observedThinkingLevel, configuredThinkingLevel),
+    model, todoPhases: getTodoPhasesFromEntries(entries, leafId),
     ...(persistedClientMessageIds.size ? { persistedClientMessageIds: [...persistedClientMessageIds] } : {}),
     entryClientIds,
     ...(resolvedClientMessageIds.size ? { resolvedClientMessageIds: [...resolvedClientMessageIds] } : {}),

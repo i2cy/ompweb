@@ -7,6 +7,7 @@ import { formatApiError } from "@/lib/i18n/api-error";
 import { DirectoryPicker } from "./DirectoryPicker";
 import { ProjectLaunchConfigDialog } from "./ProjectLaunchConfigDialog";
 import { ProviderUsageBar } from "./ProviderUsageBar";
+import { HostResourcesBar } from "./HostResources";
 import { Tooltip } from "./ui/primitives";
 import { toast } from "./ui/toast";
 import { workspaceKeyOf } from "@/lib/workspace-memory";
@@ -14,7 +15,9 @@ import { LOCAL_HOST_ID, foldedHostProjectKey, groupProjectsByHost, groupSessions
 import { isLinkUp } from "@/lib/hosts/host";
 import { useHostRows } from "@/hooks/useHostRows";
 import { HOST_STATUS_COLOR, hostName, hostStatusText } from "./host-status";
+import { partitionPinnedSessions, pinBeforeForDrop, restoreSessionPin, withSessionPinned, withSessionPinPlaced } from "@/lib/session-pins";
 import { comparableProjectPath } from "@/lib/comparable-path";
+import type { WorktreeCleanup } from "@/lib/workspace-types";
 import { initialSessionMatches } from "@/lib/initial-navigation";
 import type { SearchMatchTarget } from "./SessionSearchMatches";
 import { compileSearchQuery, scoreSearchFields, searchField, TITLE_WEIGHT } from "@/lib/session-search";
@@ -39,11 +42,13 @@ import {
   buildSessionTree,
   livePlace,
   loadExpandedProjects,
+  loadPinnedSessionsCollapsed,
   loadProjectSortMode,
   loadUnreadSessionIds,
   normalizeProjectKey,
   projectLabel,
   saveExpandedProjects,
+  savePinnedSessionsCollapsed,
   saveProjectSortMode,
   saveUnreadSessionIds,
   type LivePlace,
@@ -53,7 +58,7 @@ import {
   hostsCameOnline,
 } from "./SessionSidebar-helpers";
 import { OmpWebTitle, SIDEBAR_BUTTON_TRANSITION, SidebarIconButton, SidebarPortalMenu } from "./SessionSidebar-chrome";
-import { HostGroup, ProjectRow } from "./SessionSidebar-rows";
+import { HostGroup, isSessionDrag, PinnedSessionsGroup, ProjectRow, SubagentRowsContext, type HostNodeLabel, type SubagentRowsProps } from "./SessionSidebar-rows";
 
 /** Deadline for one /api/sessions fetch. A wedged-but-listening server never
  * answers; without this the initial spinner would pend forever. */
@@ -69,7 +74,7 @@ declare global {
   }
 }
 
-interface Props {
+interface Props extends SubagentRowsProps {
   selectedSessionId: string | null;
   /** The active session can exist in memory before its JSONL file is flushed. */
   optimisticSession?: SessionInfo | null;
@@ -144,11 +149,20 @@ function loadCollapsedHosts(): Set<string> {
   }
 }
 
-export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, optimisticSession, onSelectSession, onNewSession, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, selectedHostId: selectedHostIdProp, selectedLogicalProjectKey, onCwdChange, onWorkspaceOptionsChange, onWorktreeContextChange, addProjectOpen, addProjectHostId = LOCAL_HOST_ID, setAddProjectOpen, usageVisible = true, onOpenSettings, onOpenArchive, navigation, updateAvailable, settingsOpen = false, onClose, onSearchQueryChange, onOpenSearchMatch }: Props) {
-
-
+export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, subagent, onSelectSubagent, optimisticSession, onSelectSession, onNewSession, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, selectedHostId: selectedHostIdProp, selectedLogicalProjectKey, onCwdChange, onWorkspaceOptionsChange, onWorktreeContextChange, addProjectOpen, addProjectHostId = LOCAL_HOST_ID, setAddProjectOpen, usageVisible = true, onOpenSettings, onOpenArchive, navigation, updateAvailable, settingsOpen = false, onClose, onSearchQueryChange, onOpenSearchMatch }: Props) {
+  const subagentRows = useMemo(() => ({ subagent, onSelectSubagent }), [subagent, onSelectSubagent]);
+  const viewedSessionId = subagent ? null : selectedSessionId;
   const { t } = useI18n();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
+  // Pinned session ids in sidebar order (server-side, shared by every device).
+  // The ref mirrors every write so the optimistic toggle can read the current
+  // list outside a state updater; write only through commitPinnedSessionIds.
+  const [pinnedSessionIds, setPinnedSessionIds] = useState<readonly string[]>([]);
+  const pinnedSessionIdsRef = useRef<readonly string[]>([]);
+  const commitPinnedSessionIds = useCallback((next: readonly string[]) => {
+    pinnedSessionIdsRef.current = next;
+    setPinnedSessionIds(next);
+  }, []);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedCwd, setSelectedCwd] = useState<string | null>(null);
@@ -162,6 +176,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   }, [hosts, pools]);
   const selectedWorkspaceRef = useRef("");
   selectedWorkspaceRef.current = hostProjectKey(selectedHostId, selectedCwd ?? "");
+  const selectedFoldedRef = useRef("");
+  selectedFoldedRef.current = foldedHostProjectKey(selectedHostId, selectedCwd ?? "");
   // Host group headers only exist once a remote host is linked.
   const showHostGroups = hostList.some((host) => host.id !== LOCAL_HOST_ID);
   // The server renders no groups; collapse state is read after mount.
@@ -189,6 +205,11 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   const [projects, setProjects] = useState<ManagedProject[]>([]);
   const selectedPoolProject = projects.find((project) => project.poolId && projectIdentity(project) === selectedPoolKey);
   const [draggedProject, setDraggedProject] = useState<ManagedProject | null>(null);
+  // A session row is being dragged: an empty Pinned group shows as a drop zone.
+  // Set a tick after dragstart (DOM changes inside dragstart can abort the
+  // drag in Chrome); the ref lets a drag that ended first cancel it.
+  const [sessionDragActive, setSessionDragActive] = useState(false);
+  const sessionDragRef = useRef(false);
   const [projectsError, setProjectsError] = useState<string | null>(null);
   // Add-project picker state.
   const [addProjectBusy, setAddProjectBusy] = useState(false);
@@ -255,6 +276,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   // The sidebar is server-rendered: start at "none" and read storage after mount.
   const [projectSortMode, setProjectSortMode] = useState<ProjectSortMode>("none");
   useEffect(() => setProjectSortMode(loadProjectSortMode()), []);
+  const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
+  useEffect(() => setPinnedCollapsed(loadPinnedSessionsCollapsed()), []);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const sortButtonRef = useRef<HTMLButtonElement>(null);
   const closeSortMenu = useCallback(() => setSortMenuOpen(false), []);
@@ -289,8 +312,11 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const etag = res.headers.get("ETag");
       if (etag) sessionsEtagRef.current = etag;
-      const data = await res.json() as { sessions: SessionInfo[]; runningSessionIds?: string[]; runningSessions?: Array<LivePlace & { id: string }> };
+      const data = await res.json() as { sessions: SessionInfo[]; runningSessionIds?: string[]; runningSessions?: Array<LivePlace & { id: string }>; pinnedSessionIds?: string[] };
       setAllSessions(data.sessions);
+      const pins = data.pinnedSessionIds ?? [];
+      const currentPins = pinnedSessionIdsRef.current;
+      if (currentPins.length !== pins.length || currentPins.some((id, index) => id !== pins[index])) commitPinnedSessionIds(pins);
       if (data.runningSessions) {
         for (const rs of data.runningSessions) {
           if (rs.id && rs.cwd) knownRunningPlacesRef.current.set(rs.id, rs);
@@ -329,7 +355,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       initialLoadedRef.current = true;
       if (showLoading) setLoading(false);
     }
-  }, [t]);
+  }, [t, commitPinnedSessionIds]);
 
   const initialLoadDone = useRef(false);
   useEffect(() => {
@@ -513,7 +539,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   useEffect(() => {
     const previous = previousRunningSessionIdsRef.current;
     const allCompleted = [...previous].filter((id) => !runningSessionIds.has(id));
-    const completedInBackground = allCompleted.filter((id) => id !== selectedSessionId);
+    const completedInBackground = allCompleted.filter((id) => id !== viewedSessionId);
     const newlyRunning = [...runningSessionIds].filter((id) => !previous.has(id));
 
     if (allCompleted.length > 0 || newlyRunning.length > 0) {
@@ -547,17 +573,17 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     }
 
     previousRunningSessionIdsRef.current = runningSessionIds;
-  }, [runningSessionIds, selectedSessionId, loadSessions, recentRunsLimit]);
+  }, [runningSessionIds, viewedSessionId, loadSessions, recentRunsLimit]);
 
   useEffect(() => {
-    if (!selectedSessionId) return;
+    if (!viewedSessionId) return;
     setUnreadSessionIds((prev) => {
-      if (!prev.has(selectedSessionId)) return prev;
+      if (!prev.has(viewedSessionId)) return prev;
       const next = new Set(prev);
-      next.delete(selectedSessionId);
+      next.delete(viewedSessionId);
       return next;
     });
-  }, [selectedSessionId]);
+  }, [viewedSessionId]);
   // Keep this browser's other tabs in step: opening a finished session in one
   // tab clears its check everywhere. The session open in this tab counts as
   // seen, so it never adopts a check (dropping it is written back).
@@ -567,12 +593,12 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       const stored = loadUnreadSessionIds();
       // Write the drop back here: when this tab's set already equals the rest,
       // no state change would reach the persistence effect.
-      if (selectedSessionId && stored.delete(selectedSessionId)) saveUnreadSessionIds(stored);
+      if (viewedSessionId && stored.delete(viewedSessionId)) saveUnreadSessionIds(stored);
       setUnreadSessionIds((prev) => (prev.size === stored.size && [...stored].every((id) => prev.has(id)) ? prev : stored));
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, [selectedSessionId]);
+  }, [viewedSessionId]);
 
 
   const restoredRef = useRef(false);
@@ -886,15 +912,6 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   useEffect(() => {
     onWorkspaceOptionsChange?.(sortedProjects, selectedProject, selectedCwd, selectedHostId);
   }, [onWorkspaceOptionsChange, sortedProjects, selectedProject, selectedCwd, selectedHostId]);
-  const sessionsByProject = useMemo(
-    () => groupSessionsByProject(sortedProjects, visibleSessions),
-    [sortedProjects, visibleSessions],
-  );
-  const projectActivity = useMemo(
-    () => projectActivityCounts(visibleSessions, runningSessionIds, unreadSessionIds, exitedSessions.keys()),
-    [visibleSessions, runningSessionIds, unreadSessionIds, exitedSessions],
-  );
-
   // Client-side filtering (Workspaces header: search + "running only").
   // While a filter is active, workspaces with no matching sessions are hidden
   // so the list reads as a genuine result set; at rest every workspace stays.
@@ -904,6 +921,40 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const trimmedSearchQuery = deferredSearchQuery.trim();
   const filtersActive = searchOpen || runningOnly || trimmedSearchQuery.length > 0;
+  // At rest, pinned sessions leave their workspace for the Pinned group; while
+  // filtering they stay in place so results read as one ranked list.
+  const pinnedSessionSet = useMemo(() => new Set(pinnedSessionIds), [pinnedSessionIds]);
+  const parentSessionIds = useMemo(
+    () => new Set(visibleSessions.flatMap((session) => (session.parentSessionId ? [session.parentSessionId] : []))),
+    [visibleSessions],
+  );
+  const { pinned: pinnedSessions, rest: workspaceSessions } = useMemo(
+    () => (filtersActive ? { pinned: NO_SESSIONS, rest: visibleSessions } : partitionPinnedSessions(visibleSessions, pinnedSessionIds)),
+    [filtersActive, visibleSessions, pinnedSessionIds],
+  );
+  // The Pinned group sits above the host groups, so with a remote host linked
+  // each pinned row names the host its session lives on (and dims while that
+  // host cannot be used), like a cluster member's project row.
+  const pinnedHostNodes = useMemo(() => {
+    const nodes = new Map<string, HostNodeLabel>();
+    if (!showHostGroups) return nodes;
+    for (const session of pinnedSessions) {
+      const host = hosts?.find((candidate) => candidate.id === hostOf(session));
+      if (!host) continue;
+      const unavailable = hostUnavailableReason(host.id);
+      nodes.set(session.id, { label: hostName(t, host), statusText: unavailable ? hostStatusText(t, host) : null, unavailableReason: unavailable });
+    }
+    return nodes;
+  }, [showHostGroups, pinnedSessions, hosts, hostUnavailableReason, t]);
+  const sessionsByProject = useMemo(
+    () => groupSessionsByProject(sortedProjects, workspaceSessions),
+    [sortedProjects, workspaceSessions],
+  );
+  const projectActivity = useMemo(
+    () => projectActivityCounts(workspaceSessions, runningSessionIds, unreadSessionIds, exitedSessions.keys()),
+    [workspaceSessions, runningSessionIds, unreadSessionIds, exitedSessions],
+  );
+
   // Transcript matches stream from the server; title matches are scored locally
   // so results appear on the first keystroke and never wait on a full scan.
   // Stop (or a new query) aborts the stream; hits found so far stay.
@@ -1246,6 +1297,57 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     }
   }, [pools, sortedProjects, handleUpdateProjectPresentation]);
 
+  /** Write one pin change: the list shows `next` at once and reverts if the
+   *  server refuses. */
+  const writeSessionPin = useCallback(async (sessionId: string, next: readonly string[], body: { pinned: boolean; pinBefore?: string | null }) => {
+    const before = pinnedSessionIdsRef.current;
+    commitPinnedSessionIds(next);
+    try {
+      const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    } catch {
+      // Undo this change at once (keeping any other change made meanwhile, and
+      // putting a failed unpin or move back in its old place), then let the
+      // server decide: another device may have changed the same pin, and a
+      // refresh committed since then would answer 304 to a conditional
+      // request, so this one goes without the ETag.
+      commitPinnedSessionIds(restoreSessionPin(withSessionPinned(pinnedSessionIdsRef.current, sessionId, false), before, sessionId));
+      toast.error(t("sessionSidebar.pinFailed"));
+      sessionsEtagRef.current = null;
+      void loadSessions();
+      return;
+    }
+    void loadSessions();
+  }, [commitPinnedSessionIds, loadSessions, t]);
+
+  /** Pin a session to the end of the Pinned group, or unpin it. */
+  const handleToggleSessionPin = useCallback((session: SessionInfo, pinned: boolean) => {
+    void writeSessionPin(session.id, withSessionPinned(pinnedSessionIdsRef.current, session.id, pinned), { pinned });
+  }, [writeSessionPin]);
+
+  /** A session dropped on the Pinned group (or moved with Move up/down): on a
+   *  pinned row it goes above or below that row, where the drop line showed;
+   *  on the header or the empty drop zone (null) it goes last. */
+  const handleDropSession = useCallback((draggedId: string, target: { id: string; side: "before" | "after" } | null) => {
+    const pins = pinnedSessionIdsRef.current;
+    if (target?.id === draggedId) return;
+    const pinBefore = target === null ? null : pinBeforeForDrop(pins, draggedId, target.id, target.side);
+    const next = withSessionPinPlaced(pins, draggedId, pinBefore);
+    if (next === pins) return;
+    void writeSessionPin(draggedId, next, { pinned: true, pinBefore });
+  }, [writeSessionPin]);
+
+  const togglePinnedCollapsed = useCallback(() => {
+    setPinnedCollapsed((collapsed) => {
+      savePinnedSessionsCollapsed(!collapsed);
+      return !collapsed;
+    });
+  }, []);
+
   // The menu closes itself on a menu item click and returns focus to the trigger.
   const chooseProjectSortMode = useCallback((mode: ProjectSortMode) => {
     setProjectSortMode(mode);
@@ -1316,7 +1418,10 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       const newWt: WorktreeEntry = { path: newWorktreePath, branch, isMain: false };
       return { ...prev, [key]: { ...existing, forCwd: newWorktreePath, worktrees: [...existing.worktrees, newWt] } };
     });
-    if (selectedWorkspaceRef.current === sourceKey) setSelectedCwd(newWorktreePath);
+    if (selectedWorkspaceRef.current === sourceKey) {
+      provisionalSelectionRef.current = false;
+      setSelectedCwd(newWorktreePath);
+    }
     setWtRefreshKey((k) => k + 1);
     loadSessions(false);
     void loadProjects();
@@ -1362,6 +1467,35 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     loadSessions(false);
     void loadProjects();
     return "removed";
+  }, [selectedProject, selectedHostId, worktreeStateByProject, selectedCwd, loadProjects, loadSessions, t]);
+
+  const handleCleanWorktrees = useCallback(async (paths: string[] | null): Promise<WorktreeCleanup> => {
+    const activeState = selectedProject ? worktreeStateByProject[hostProjectKey(selectedHostId, normalizeProjectKey(selectedProject))] : undefined;
+    if (!activeState) return { removed: [], kept: [] };
+    const root = activeState.projectRoot;
+    const hostId = activeState.hostId;
+    if (selectedWorkspaceRef.current !== hostProjectKey(selectedHostId, selectedCwd ?? "")) throw new Error(t("errors.workspace_changed"));
+    const res = await fetch("/api/worktrees/cleanup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cwd: root, hostId, keep: selectedCwd ? [selectedCwd] : [], ...(paths ? { paths } : {}) }),
+    });
+    const data = await res.json().catch(() => ({})) as Partial<WorktreeCleanup> & { error?: string; code?: string };
+    if (!res.ok || !data.removed || !data.kept) throw new Error(formatApiError({ ...data, error: data.error ?? `HTTP ${res.status}` }));
+    if (paths && data.removed.length) {
+      const gone = new Set(data.removed.map((tree) => comparableProjectPath(tree.path)));
+      setWorktreeStateByProject((prev) => {
+        const key = hostProjectKey(hostId, normalizeProjectKey(root));
+        const existing = prev[key];
+        return existing ? { ...prev, [key]: { ...existing, forCwd: gone.has(comparableProjectPath(existing.forCwd)) ? root : existing.forCwd,
+          worktrees: existing.worktrees.filter((w) => !gone.has(comparableProjectPath(w.path))) } } : prev;
+      });
+      if (data.removed.some((tree) => foldedHostProjectKey(hostId, tree.path) === selectedFoldedRef.current)) setSelectedCwd(root);
+      setWtRefreshKey((k) => k + 1);
+      loadSessions(false);
+      void loadProjects();
+    }
+    return { removed: data.removed, kept: data.kept };
   }, [selectedProject, selectedHostId, worktreeStateByProject, selectedCwd, loadProjects, loadSessions, t]);
 
   // Clicking a session moves the effective cwd to that session's worktree.
@@ -1463,11 +1597,16 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       worktrees: activeGitState.worktrees,
       error: activeGitState.error,
       currentPath: current?.path ?? activeGitState.projectRoot,
-      select: (path) => { if (selectedWorkspaceRef.current === hostProjectKey(selectedHostId, selectedCwd ?? "")) setSelectedCwd(path); },
+      select: (path) => {
+        if (selectedWorkspaceRef.current !== hostProjectKey(selectedHostId, selectedCwd ?? "")) return;
+        provisionalSelectionRef.current = false;
+        setSelectedCwd(path);
+      },
       create: handleCreateWorktree,
       remove: handleRemoveWorktree,
+      clean: handleCleanWorktrees,
     };
-  }, [showWorktreeSwitcher, activeGitState, selectedCwd, selectedHostId, handleCreateWorktree, handleRemoveWorktree]);
+  }, [showWorktreeSwitcher, activeGitState, selectedCwd, selectedHostId, handleCreateWorktree, handleRemoveWorktree, handleCleanWorktrees]);
   useEffect(() => {
     onWorktreeContextChange?.(worktreeContext);
   }, [onWorktreeContextChange, worktreeContext]);
@@ -1774,6 +1913,15 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
 
       {/* Workspaces */}
         <div
+          onDragStart={(event) => {
+            if (!isSessionDrag(event)) return;
+            sessionDragRef.current = true;
+            window.setTimeout(() => { if (sessionDragRef.current) setSessionDragActive(true); }, 0);
+          }}
+          onDragEnd={() => {
+            sessionDragRef.current = false;
+            setSessionDragActive(false);
+          }}
           style={{
             flex: "1 1 auto",
             overflowY: "auto",
@@ -1815,6 +1963,29 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
             <div style={{ padding: "14px 4px", color: "var(--text-dim)", fontSize: 11.5, lineHeight: 1.5 }}>
               {t("sessionSidebar.noMatches")}
             </div>
+          )}
+
+          <SubagentRowsContext.Provider value={subagentRows}>
+          {!loading && (pinnedSessions.length > 0 || (sessionDragActive && !filtersActive)) && (
+            <PinnedSessionsGroup
+              sessions={pinnedSessions}
+              collapsed={pinnedCollapsed}
+              onToggleCollapsed={togglePinnedCollapsed}
+              selectedSessionId={selectedSessionId}
+              runningSessionIds={runningSessionIds}
+              awaitingInputIds={awaitingInputIds}
+              unreadSessionIds={unreadSessionIds}
+              exitedSessions={exitedSessions}
+              relativeTimeNow={relativeTimeNow}
+              onSelectSession={handleSelectSessionFromList}
+              onRenamed={loadSessions}
+              onSessionDeleted={handleSessionDeleted}
+              pinnedSessionIds={pinnedSessionSet}
+              onToggleSessionPin={handleToggleSessionPin}
+              parentSessionIds={parentSessionIds}
+              onDropSession={handleDropSession}
+              hostNodes={pinnedHostNodes}
+            />
           )}
 
           {groupProjectsByHost(visibleProjectEntries, hostList, pools).map(({ host, projects: entries }) => {
@@ -1865,6 +2036,10 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
                   onOpenSearchMatch={onOpenSearchMatch ? handleOpenSearchMatch : undefined}
                   onRenamed={loadSessions}
                   onSessionDeleted={handleSessionDeleted}
+                  pinnedSessionIds={pinnedSessionSet}
+                  onToggleSessionPin={handleToggleSessionPin}
+                  parentSessionIds={parentSessionIds}
+                  sessionDragEnabled={!filtersActive}
                 />
               );
             });
@@ -1892,9 +2067,11 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
               </HostGroup>
             );
           })}
+          </SubagentRowsContext.Provider>
         </div>
 
       {/* Provider usage bar — pinned above Settings */}
+      <HostResourcesBar />
       {usageVisible && <ProviderUsageBar />}
       {/* Pinned footer: Settings */}
       <div style={{ borderTop: "1px solid var(--border)", flexShrink: 0 }}>
