@@ -127,6 +127,7 @@ export interface AppUpdateInfo {
   updateCommand?: string;
   selfUpdateSupported?: boolean;
   updatesDisabled?: boolean;
+  notificationsEnabled?: boolean;
   selfUpdateStatus?: {
     attemptId: string;
     state: string;

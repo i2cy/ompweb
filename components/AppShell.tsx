@@ -66,6 +66,7 @@ import {
   isAwaitingAppUpdateApproval,
   isExactLegacyTargetCompletion,
   isStaleAppUpdatePlanError,
+  isUpdatePromptEnabled,
   prepareAppUpdate,
   readDismissedVersion,
   rememberDismissedVersion,
@@ -455,7 +456,7 @@ export function AppShell({ appName }: { appName: string }) {
 
     setAppUpdate(data);
 
-    if (autoOpen && (!data.selfUpdateStatus || isAwaitingAppUpdateApproval(data)) && data.updateAvailable && data.availableVersion) {
+    if (autoOpen && isUpdatePromptEnabled(data) && (!data.selfUpdateStatus || isAwaitingAppUpdateApproval(data)) && data.updateAvailable && data.availableVersion) {
       if (data.selfUpdateSupported === true) {
         if (readDismissedVersion(DISMISSED_APP_UPDATE_KEY) !== data.availableVersion) {
           setAppUpdatePhase("idle");
@@ -2133,7 +2134,7 @@ export function AppShell({ appName }: { appName: string }) {
       onOpenSettings={() => setSettingsTab((prev) => prev ? null : "general")}
       onOpenArchive={() => setArchiveBrowserOpen(true)}
       navigation={sidebarNavigation}
-      updateAvailable={Boolean(appUpdate?.updateAvailable)}
+      updateAvailable={Boolean(appUpdate?.updateAvailable && isUpdatePromptEnabled(appUpdate))}
       onClose={isMobile ? handleSidebarToggle : undefined}
       onSearchQueryChange={handleSearchQueryChange}
       onOpenSearchMatch={setSearchMatchTarget}

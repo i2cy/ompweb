@@ -82,6 +82,31 @@ test("an offline host stays unavailable", async (t) => {
   assert.ok(container.textContent.includes("Updates unavailable while this host is offline."), container.textContent);
 });
 
+test("disabled update notifications skip automatic host checks while manual checks remain available", async (t) => {
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    requests.push(String(url));
+    return Response.json(info);
+  };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  t.after(() => {
+    act(() => root.unmount());
+    container.remove();
+    globalThis.fetch = originalFetch;
+  });
+  await act(async () => { root.render(createElement(HostUpdates, { host: modern, notificationsEnabled: false })); });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.deepEqual(requests, [], "no automatic host update check while notifications are off");
+  assert.ok(!container.textContent.includes("Available: 0.7.1"));
+  await act(async () => button(container, "Check updates").click());
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.deepEqual(requests, [`${endpoint}?force=1`]);
+  assert.ok(container.textContent.includes("Available: 0.7.1"), container.textContent);
+});
+
 const modern = { id: "box", label: "Box", status: "online", apiVersion: 1, hostVersion: 12, ompwebVersion: "0.7.0" };
 const blocked = { canUpdate: false, canForceUpdate: true, blockedReason: "Sessions are running on this host" };
 const posts = (requests) => requests.filter((request) => request.method === "POST");

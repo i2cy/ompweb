@@ -1,6 +1,7 @@
 import { isApiRequestOriginAllowed, shouldCheckApiRequestOrigin } from "@/lib/request-security";
 import { parseJsonWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
 import { checkNpmUpdate } from "@/lib/npm-update";
+import { readUpdateNotificationsFromDisk } from "@/lib/web-settings";
 import {
   acknowledgeSelfUpdate,
   commitSelfUpdate,
@@ -36,6 +37,7 @@ export async function GET(request: Request) {
   }
   return Response.json({
     ...status,
+    notificationsEnabled: readUpdateNotificationsFromDisk(),
     selfUpdateSupported: support.supported,
     ...(selfUpdateStatus ? { selfUpdateStatus } : {}),
     ...(upgradePlan !== undefined ? { upgradePlan } : {}),

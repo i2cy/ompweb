@@ -7,6 +7,7 @@ import {
   fetchAppUpdateJson,
   isAwaitingAppUpdateApproval,
   isStaleAppUpdatePlanError,
+  isUpdatePromptEnabled,
   prepareAppUpdate,
 } from "./AppShell-app-update";
 
@@ -63,6 +64,13 @@ test("only plan-mismatch statuses trigger a re-prepare; other failures stay fail
   assert.equal(unavailable.status, 503);
   assert.equal(isStaleAppUpdatePlanError(unavailable), false);
   assert.equal(isStaleAppUpdatePlanError(new Error("HTTP 409")), false);
+});
+
+test("update prompts default on and only an explicit disabled flag hides them", () => {
+  assert.equal(isUpdatePromptEnabled(null), true);
+  assert.equal(isUpdatePromptEnabled({}), true);
+  assert.equal(isUpdatePromptEnabled({ notificationsEnabled: true }), true);
+  assert.equal(isUpdatePromptEnabled({ notificationsEnabled: false }), false);
 });
 
 test("a prepared attempt without a recorded approval is only a proposal", () => {

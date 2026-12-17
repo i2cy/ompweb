@@ -18,6 +18,7 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { SettingsTabs, type SettingsTab, SETTINGS_CATEGORIES, getNormalizedActive } from "./SettingsTabs";
 import { copyText } from "@/lib/clipboard";
 import type { AppUpdateInfo } from "./AppUpdateDialog";
+import { isUpdatePromptEnabled } from "./AppShell-app-update";
 import { useFontSize, type FontSizePreference } from "@/hooks/useFontSize";
 import { useUiScale, type UiScalePreference } from "@/hooks/useUiScale";
 import { useTouchTargets, type TouchTargetsPreference } from "@/hooks/useTouchTargets";
@@ -296,6 +297,46 @@ function SearchResultsList({ results, query, onSelect }: { results: SearchResult
         </div>
       </div>
     </div>
+  );
+}
+
+/** Server-side omp-web setting (lib/web-settings.ts): automatic prompts for ompweb and omp updates. */
+function UpdateNotificationsSetting({ onRefreshAppUpdate }: { onRefreshAppUpdate: (force?: boolean) => Promise<AppUpdateInfo | null> }) {
+  const { t } = useI18n();
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/web-settings")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { updateNotifications?: boolean } | null) => { if (alive) setEnabled(data?.updateNotifications !== false); })
+      .catch(() => { if (alive) setEnabled(true); });
+    return () => { alive = false; };
+  }, []);
+  const change = async (next: boolean) => {
+    if (saving) return;
+    const previous = enabled;
+    setEnabled(next);
+    setSaving(true);
+    try {
+      const res = await fetch("/api/web-settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ updateNotifications: next }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      try { await onRefreshAppUpdate(); } catch {}
+    } catch (error) {
+      setEnabled(previous);
+      toast.error(t("settingsConfig.updateNotificationsSaveFailed"), error instanceof Error ? error.message : String(error));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <NativeSetting searchId="update-notifications" label={t("settingsConfig.updateNotifications")} description={t("settingsConfig.updateNotificationsDesc")}>
+      <ToggleSwitch checked={enabled === true} disabled={enabled === null || saving} onChange={(next) => void change(next)} />
+    </NativeSetting>
   );
 }
 
@@ -1187,8 +1228,9 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
   const [windowsServiceActionPending, setWindowsServiceActionPending] = useState(false);
 
   const appUpdateIsAvailable = Boolean(appUpdate?.updateAvailable);
+  const appUpdateNeedsAttention = appUpdateIsAvailable && isUpdatePromptEnabled(appUpdate);
   const appUpdatesDisabled = Boolean(appUpdate?.updatesDisabled);
-  const systemNeedsAttention = appUpdateIsAvailable;
+  const systemNeedsAttention = appUpdateNeedsAttention;
 
   const attentionTabs = useMemo<Partial<Record<SettingsTab, boolean | string>>>(() => {
     const tabs: Partial<Record<SettingsTab, boolean | string>> = {};
@@ -2130,13 +2172,15 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
 
                 <AgentEnvSetting cluster={cluster} />
 
+                <UpdateNotificationsSetting onRefreshAppUpdate={onRefreshAppUpdate} />
+
                 {/* ompweb app update card */}
                 <section style={{ padding: 14, border: appUpdateIsAvailable ? "1px solid color-mix(in srgb, var(--accent) 45%, var(--border))" : "1px solid var(--border)", borderRadius: "var(--radius-card)", background: "var(--bg-panel)", display: "flex", flexDirection: "column", gap: 10 }}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
                     <div>
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <span style={{ fontSize: 13, fontWeight: 600 }}>{t("settingsConfig.appLabel")}</span>
-                        {appUpdateIsAvailable && (
+                        {appUpdateNeedsAttention && (
                           <span
                             role="status"
                             aria-label={t("settingsTabs.updateAvailable")}

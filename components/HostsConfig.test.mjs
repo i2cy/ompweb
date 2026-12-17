@@ -25,6 +25,7 @@ afterEach(() => {
 function mockHostRequests(t, respond) {
   t.mock.method(globalThis, "fetch", async (url, init) => {
     // Configuration discovery is separate from each test's mutation/update requests.
+    if (String(url) === "/api/web-settings") return Response.json({ updateNotifications: true });
     if (String(url) === "/api/hosts" && (init?.method ?? "GET") === "GET") return Response.json({ hosts: [], pools: [] });
     return respond(url, init);
   });

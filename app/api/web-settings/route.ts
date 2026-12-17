@@ -111,6 +111,13 @@ export async function PUT(req: Request) {
     patch.uploadRetentionDays = payload.uploadRetentionDays;
   }
 
+  if (payload.updateNotifications !== undefined) {
+    if (typeof payload.updateNotifications !== "boolean") {
+      return Response.json({ error: "updateNotifications must be a boolean", code: "invalid_settings" }, { status: 400 });
+    }
+    patch.updateNotifications = payload.updateNotifications;
+  }
+
   if (payload.agentEnv !== undefined) {
     // Either raw KEY=VALUE text (what the settings textarea holds) or a record.
     let parsed: AgentEnvParseResult;

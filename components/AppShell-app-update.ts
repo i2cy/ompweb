@@ -12,6 +12,11 @@ export const APP_UPDATE_VISIBLE_STAGE_MIN_MS = 1_000;
 export const APP_UPDATE_COMPLETED_RELOAD_MS = 3_000;
 export const APP_UPDATE_ERROR_MAX_LENGTH = 240;
 
+/** Whether automatic update prompts should surface for this response. */
+export function isUpdatePromptEnabled(update: Pick<AppUpdateInfo, "notificationsEnabled"> | null | undefined): boolean {
+  return update?.notificationsEnabled !== false;
+}
+
 /**
  * Dismissed-update versions, remembered per notification. Closing an update
  * toast must survive the visibilitycheck that re-runs the update checks, and

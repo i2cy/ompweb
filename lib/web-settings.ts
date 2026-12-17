@@ -41,6 +41,8 @@ export interface WebServerSettings {
   browserTransport: BrowserTransport;
   /** Days a sent upload stays in its session's `local://uploads/` on every host; `null` keeps them for ever (docs/specs/2026-11-02-file-uploads-design.md, U6). */
   uploadRetentionDays: number | null;
+  /** Show automatic update notices for ompweb and omp runner updates. Manual checks remain available. */
+  updateNotifications: boolean;
 }
 
 const DEFAULTS: WebServerSettings = {
@@ -53,6 +55,7 @@ const DEFAULTS: WebServerSettings = {
   agentEnv: {},
   browserTransport: "ws",
   uploadRetentionDays: DEFAULT_UPLOAD_RETENTION_DAYS,
+  updateNotifications: true,
 };
 
 /** What every hello and `transport` frame tells the browser. */
@@ -108,6 +111,7 @@ function normalizeSettings(raw: Record<string, unknown>): WebServerSettings {
     agentEnv: readAgentEnvRecord(raw.agentEnv),
     browserTransport: BROWSER_TRANSPORTS.find((transport) => transport === raw.browserTransport) ?? "ws",
     uploadRetentionDays: isUploadRetentionDays(raw.uploadRetentionDays) ? raw.uploadRetentionDays : DEFAULT_UPLOAD_RETENTION_DAYS,
+    updateNotifications: raw.updateNotifications !== false,
   };
 }
 
@@ -165,6 +169,10 @@ export function readAgentMessagesUnaskedFromDisk(): boolean {
 
 export function readGithubWritesUnaskedFromDisk(): boolean {
   return freshSettingsRecord()?.githubWritesUnasked === true;
+}
+
+export function readUpdateNotificationsFromDisk(): boolean {
+  return freshSettingsRecord()?.updateNotifications !== false;
 }
 
 export function readGithubActionsPermissionFromDisk(operation: GithubActionsOperation): GithubActionsPermission {

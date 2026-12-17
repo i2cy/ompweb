@@ -8,10 +8,10 @@ import { SettingsConfig } from "./SettingsConfig";
 const noop = () => {};
 
 /** Render the real System panel and record its HTTP boundary. */
-async function renderSystemTab(t, { appUpdate = null, onRequestAppUpdate = noop }) {
+async function renderSystemTab(t, { appUpdate = null, onRequestAppUpdate = noop, onRefreshAppUpdate = async () => appUpdate, respond = () => Response.json({}) } = {}) {
   const requests = [];
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url) => { requests.push(String(url)); return Response.json({}); };
+  globalThis.fetch = async (url, init) => { requests.push(String(url)); return respond(url, init); };
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -31,7 +31,7 @@ async function renderSystemTab(t, { appUpdate = null, onRequestAppUpdate = noop 
       openUrlAutomatically: false, onOpenUrlAutomaticallyChange: noop,
       cwd: null, remoteHost: false, sessionId: null,
       onModelsSaved: noop, onPluginsReloaded: noop,
-      appUpdate, onRefreshAppUpdate: async () => appUpdate,
+      appUpdate, onRefreshAppUpdate,
       onRequestAppUpdate, onSelectTab: noop, onClose: noop,
     }));
   });
@@ -40,6 +40,31 @@ async function renderSystemTab(t, { appUpdate = null, onRequestAppUpdate = noop 
 }
 
 const buttonLabels = (container) => [...container.querySelectorAll("button")].map((button) => button.textContent.trim());
+
+test("update notifications switch saves the server setting and refreshes update status", async (t) => {
+  const appUpdate = { currentVersion: "0.7.0", availableVersion: "0.8.0", updateAvailable: true, selfUpdateSupported: true, notificationsEnabled: true };
+  let refreshed = 0;
+  let putBody = null;
+  const { container } = await renderSystemTab(t, {
+    appUpdate,
+    onRefreshAppUpdate: async () => { refreshed += 1; return { ...appUpdate, notificationsEnabled: false }; },
+    respond: async (url, init) => {
+      if (url === "/api/web-settings" && init?.method === "PUT") {
+        putBody = JSON.parse(init.body);
+        return Response.json(putBody);
+      }
+      if (url === "/api/web-settings") return Response.json({ updateNotifications: true });
+      return Response.json({});
+    },
+  });
+  const toggle = container.querySelector('[data-search-id="update-notifications"] button[role="switch"]');
+  assert.ok(toggle, "the update notifications switch is shown in System");
+  assert.equal(toggle.getAttribute("aria-checked"), "true");
+  await act(async () => toggle.click());
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.deepEqual(putBody, { updateNotifications: false });
+  assert.equal(refreshed, 1);
+});
 
 test("System keeps web-server updates but never checks or updates the host runtime", async (t) => {
   let requested = false;

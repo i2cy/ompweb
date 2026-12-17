@@ -188,7 +188,7 @@ type ClusterState = { pools: HostPool[]; poolsLoaded: boolean; poolsFailed: bool
 
 const joinBlock = (row: HostRow) => clusterJoinBlock({ status: row.status, ompVersion: row.ompVersion, supports: (operation) => row.workspaceOps.includes(operation) });
 
-function HostCard({ host, cluster, onRename, onRevoke, onShare, onJoin, onLeave }: { host: HostRow; cluster: ClusterState; onRename: () => void; onRevoke: () => void; onShare: () => void; onJoin: () => void; onLeave: () => void }) {
+function HostCard({ host, cluster, notificationsEnabled, onRename, onRevoke, onShare, onJoin, onLeave }: { host: HostRow; cluster: ClusterState; notificationsEnabled: boolean; onRename: () => void; onRevoke: () => void; onShare: () => void; onJoin: () => void; onLeave: () => void }) {
   const { t } = useI18n();
   const [resourcesOpen, setResourcesOpen] = useState(false);
   const name = hostName(t, host);
@@ -294,7 +294,7 @@ function HostCard({ host, cluster, onRename, onRevoke, onShare, onJoin, onLeave 
           </button>
         )}
       </div>
-      <HostUpdates host={host} />
+      <HostUpdates host={host} notificationsEnabled={notificationsEnabled} />
       {resourcesOpen && <HostResourcesDialog hostId={host.id} onClose={() => setResourcesOpen(false)} />}
     </li>
   );
@@ -303,6 +303,15 @@ function HostCard({ host, cluster, onRename, onRevoke, onShare, onJoin, onLeave 
 export function HostsConfig() {
   const { t } = useI18n();
   const { hosts, pools, poolsLoaded, poolsFailed, failed: loadFailed, masterConfigError, reload } = useHostRows();
+  const [updateNotifications, setUpdateNotifications] = useState(true);
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/web-settings", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { updateNotifications?: boolean } | null) => { if (alive) setUpdateNotifications(data?.updateNotifications !== false); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
   const [dialog, setDialog] = useState<Dialogs>(null);
   const [revoking, setRevoking] = useState<HostRow | null>(null);
   const [sharing, setSharing] = useState<HostRow | null>(null);
@@ -390,7 +399,7 @@ export function HostsConfig() {
       ) : (
         <ul aria-label={t("hostsConfig.title")} style={{ margin: 0, padding: 0 }}>
           {hosts.map((host) => (
-            <HostCard key={host.id} host={host} cluster={{ pools, poolsLoaded, poolsFailed, localReason, masterFailed: masterConfigError !== null }} onRename={() => setDialog({ kind: "rename", host })} onRevoke={() => setRevoking(host)} onShare={() => setSharing(host)} onJoin={() => setJoining(host)} onLeave={() => setLeaving(host)} />
+            <HostCard key={host.id} host={host} cluster={{ pools, poolsLoaded, poolsFailed, localReason, masterFailed: masterConfigError !== null }} notificationsEnabled={updateNotifications} onRename={() => setDialog({ kind: "rename", host })} onRevoke={() => setRevoking(host)} onShare={() => setSharing(host)} onJoin={() => setJoining(host)} onLeave={() => setLeaving(host)} />
           ))}
           {hosts.length === 1 && <li style={{ listStyle: "none", fontSize: 12, color: "var(--text-dim)" }}>{t("hostsConfig.empty")}</li>}
         </ul>
